@@ -99,6 +99,29 @@ fn safe_research(project: &Path, create: bool) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Serialise manifest edits by locking the research directory itself, so no
+/// lock file is left in the user's project. An earlier version locked a
+/// `research/.manifest.lock` sidecar and never removed it; take the lock
+/// first, then clear that leftover if it is an empty regular file.
+fn lock_research(research: &Path) -> Result<fs::File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY);
+    }
+    let dir = opts
+        .open(research)
+        .with_context(|| format!("open {} (it must be a real directory)", research.display()))?;
+    dir.lock().with_context(|| format!("lock {}", research.display()))?;
+    let legacy = research.join(".manifest.lock");
+    if fs::symlink_metadata(&legacy).is_ok_and(|m| m.is_file() && m.len() == 0) {
+        let _ = fs::remove_file(&legacy);
+    }
+    Ok(dir)
+}
+
 // Validate before creating any directory. All components remain below research/;
 // refusing symlinks also refuses dangling links and aliases within the tree.
 fn research_relative(raw: &str) -> Result<&Path> {
@@ -407,7 +430,7 @@ pub(crate) fn capture(engine: &Engine, q: &CaptureQuery) -> Result<Reply<Capture
     }
     let research = safe_research(&project, true)?;
     let manifest = research.join("_manifest.jsonl");
-    let _lock = crate::register::lock_registry(&research.join("manifest"))?;
+    let _lock = lock_research(&research)?;
     let destination = match into {
         Some(path) => research_path(&research, path)?,
         None => research.clone(),
@@ -636,7 +659,7 @@ fn yaml_to_sources(value: &Yaml, project: &Path) -> Result<Vec<BTreeMap<String, 
         .collect()
 }
 
-/// Called under the manifest lock after the complete receipt has been synced
+/// Called under the research-directory lock after the complete receipt has been synced
 /// to a temporary file. Append in one write; roll back our partial write.
 fn append_staged(from: &Path, to: &Path) -> std::io::Result<()> {
     let bytes = fs::read(from)?;
@@ -720,7 +743,7 @@ pub(crate) fn moved(project: &str, old: &str, new: &str) -> Result<CaptureList> 
     if !research.is_dir() {
         bail!("research directory must exist");
     }
-    let _lock = crate::register::lock_registry(&research.join("manifest"))?;
+    let _lock = lock_research(&research)?;
     let old_path = research_path(&research, old)?;
     let new_path = research_path(&research, new)?;
     // A completed case-only rename still resolves through OLD on APFS.
