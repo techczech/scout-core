@@ -447,17 +447,20 @@ fn frontmatter_artefact_is_confined_and_markdown_copies_use_file_suffix() {
         fs::read_to_string(project.join(fm["artefact"].as_str().unwrap())).unwrap(),
         "Artefact"
     );
-    assert!(project.join("research/.manifest.lock").exists());
+    assert!(!project.join("research/.manifest.lock").exists());
     assert!(!fs::read_dir(project.join("research")).unwrap().any(|e| e
         .unwrap()
         .file_name()
         .to_string_lossy()
         .starts_with("._")));
+    // A lock file left by an earlier version is cleared on the next capture.
+    fs::write(project.join("research/.manifest.lock"), "").unwrap();
     fs::create_dir_all(project.join("assets")).unwrap();
     fs::write(project.join("assets/ok.html"), "ok").unwrap();
     q.artefact = None;
     q.body = "---\nartefact: assets/ok.html\n---\nBody\n".into();
     let result = e.capture(&q).unwrap().body;
+    assert!(!project.join("research/.manifest.lock").exists());
     assert_eq!(
         front(&result.file).0["artefact"].as_str(),
         Some("assets/ok.html")
